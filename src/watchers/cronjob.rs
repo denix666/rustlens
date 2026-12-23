@@ -8,9 +8,9 @@ use kube::{Api, runtime::watcher, runtime::watcher::Event};
 pub struct CronJobItem {
     pub name: String,
     pub schedule: String,
-    pub suspend: String,
+    pub suspend: bool,
     pub active: usize,
-    pub last_schedule: String,
+    pub last_schedule: Option<Time>,
     pub creation_timestamp: Option<Time>,
     pub namespace: Option<String>,
 }
@@ -29,16 +29,12 @@ pub fn convert_cronjob(cj: CronJob) -> Option<CronJobItem> {
         .and_then(|s| s.active.as_ref()
         .map(|a| a.len())).unwrap_or(0);
 
-    let last_schedule = cj.status
-        .as_ref()
-        .and_then(|s| s.last_schedule_time.as_ref())
-        .map(|t| t.0.to_string())
-        .unwrap_or_else(|| "-".to_string());
+    let last_schedule = cj.status.and_then(|s| s.last_schedule_time);
 
     Some(CronJobItem {
         name,
         schedule,
-        suspend: if suspend { "true".into() } else { "false".into() },
+        suspend,
         active,
         last_schedule,
         creation_timestamp,

@@ -52,7 +52,7 @@ pub fn show_cronjob_details_window(
                 );
             }
 
-            if cronjob_item.unwrap().suspend == "true" {
+            if cronjob_item.unwrap().suspend {
                 if ui.button(egui::RichText::new("▶ Resume").size(16.0).color(crate::GREEN_BUTTON)).clicked() {
                     let name = guard_details.name.clone().unwrap();
                     let ns = cur_ns.clone().unwrap_or_else(|| "default".to_string());

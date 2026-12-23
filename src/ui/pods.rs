@@ -1,6 +1,6 @@
 use crate::config::{PodSortBy, SortPreferences};
 use crate::watchers::PodItem;
-use egui::{CursorIcon, Label, Sense, Ui};
+use egui::Ui;
 
 const HEADERS: [(PodSortBy, &str); 9] = [
     (PodSortBy::Name, "Name"),
@@ -15,26 +15,9 @@ const HEADERS: [(PodSortBy, &str); 9] = [
 ];
 
 pub fn show_pod_headers(ui: &mut Ui, sort: &mut SortPreferences) -> bool {
-    let mut clicked = None;
     ui.label(""); // Row highlight
-    for (column, title) in HEADERS {
-        let label = if column == sort.pods_sort_by {
-            let arrow = if sort.pods_sort_asc { "↑" } else { "↓" };
-            Label::new(format!("{title} {arrow}"))
-        } else {
-            Label::new(title)
-        };
-        if ui
-            .add(label.sense(Sense::click()))
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .clicked()
-        {
-            clicked = Some(column);
-        }
-    }
-    ui.label("Actions");
-    ui.end_row();
-
+    let clicked =
+        super::workloads::sort_headers(ui, &HEADERS, sort.pods_sort_by, sort.pods_sort_asc);
     if let Some(column) = clicked {
         sort.select_pod_sort(column);
     }

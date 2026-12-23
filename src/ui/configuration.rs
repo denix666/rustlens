@@ -163,27 +163,8 @@ pub fn show_configuration(ui: &mut Ui, app_config: &mut AppConfig) {
     });
 
     if config_should_be_saved {
-        let _ = crate::config::write_config_to_file(
-            app_config.options.last_window_pos_x,
-            app_config.options.last_window_pos_y,
-            app_config.options.last_width,
-            app_config.options.last_height,
-            app_config.sort_preferences.nodes_sort_by,
-            app_config.sort_preferences.nodes_sort_asc,
-            app_config.sort_preferences.pods_sort_by,
-            app_config.sort_preferences.pods_sort_asc,
-            app_config.sort_preferences.pvs_sort_by,
-            app_config.sort_preferences.pvs_sort_asc,
-            app_config.sort_preferences.pvcs_sort_by,
-            app_config.sort_preferences.pvcs_sort_asc,
-            app_config.sort_preferences.namespace_sort_by,
-            app_config.sort_preferences.namespace_sort_asc,
-            app_config.ai_settings.selected_ai_provider,
-            app_config.ai_settings.gemini_api_url.clone(),
-            app_config.ai_settings.gemini_api_key.clone(),
-            app_config.ai_settings.amazon_bedrock_model_id.clone(),
-            app_config.ai_settings.amazon_bedrock_region.clone(),
-            app_config.ai_settings.mcp_server_url.clone(),
-        );
+        if let Err(err) = crate::config::write_config_to_file(app_config) {
+            log::error!("Failed to save configuration: {err}");
+        }
     }
 }

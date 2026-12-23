@@ -1,9 +1,9 @@
 use egui::Context;
 use serde::{Deserialize, Serialize};
 use std::{fs::{self, OpenOptions}, path::PathBuf};
-use toml::to_string;
 use std::io::Write;
 use crate::{ui::AiProvider, SortBy};
+use crate::ui::workloads::{CronJobColumn, DaemonSetColumn, DeploymentColumn, JobColumn, ReplicaSetColumn, StatefulSetColumn};
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct AppOptions {
@@ -26,6 +26,19 @@ pub enum PodSortBy {
     Node,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+pub struct TableSort<C> {
+    pub column: C,
+    pub ascending: bool,
+}
+
+impl<C: PartialEq> TableSort<C> {
+    pub fn select(&mut self, column: C) {
+        self.ascending = self.column != column || !self.ascending;
+        self.column = column;
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 pub struct SortPreferences {
     pub nodes_sort_by: SortBy,
@@ -38,6 +51,18 @@ pub struct SortPreferences {
     pub pvcs_sort_asc: bool,
     pub namespace_sort_by: SortBy,
     pub namespace_sort_asc: bool,
+    #[serde(default)]
+    pub deployments: TableSort<DeploymentColumn>,
+    #[serde(default)]
+    pub statefulsets: TableSort<StatefulSetColumn>,
+    #[serde(default)]
+    pub daemonsets: TableSort<DaemonSetColumn>,
+    #[serde(default)]
+    pub replicasets: TableSort<ReplicaSetColumn>,
+    #[serde(default)]
+    pub jobs: TableSort<JobColumn>,
+    #[serde(default)]
+    pub cronjobs: TableSort<CronJobColumn>,
 }
 
 impl SortPreferences {
@@ -73,28 +98,7 @@ pub fn app_root_path() -> PathBuf {
     app_root_path
 }
 
-pub fn write_config_to_file(
-    last_window_pos_x: f32,
-    last_window_pos_y: f32,
-    last_width: f32,
-    last_height: f32,
-    nodes_sort_by: SortBy,
-    nodes_sort_asc: bool,
-    pods_sort_by: PodSortBy,
-    pods_sort_asc: bool,
-    pvs_sort_by: SortBy,
-    pvs_sort_asc: bool,
-    pvcs_sort_by: SortBy,
-    pvcs_sort_asc: bool,
-    namespace_sort_by: SortBy,
-    namespace_sort_asc: bool,
-    selected_ai_provider: AiProvider,
-    gemini_api_url: String,
-    gemini_api_key: String,
-    amazon_bedrock_model_id: String,
-    amazon_bedrock_region: String,
-    mcp_server_url: String,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub fn write_config_to_file(app_config: &AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut config_file_path = app_root_path();
     config_file_path.push(crate::MAIN_CONFIG_FILE_NAME);
 
@@ -102,36 +106,7 @@ pub fn write_config_to_file(
         fs::create_dir_all(parent)?;
     }
 
-    let app_config = AppConfig {
-        options: AppOptions {
-            last_window_pos_x,
-            last_window_pos_y,
-            last_height,
-            last_width,
-        },
-        sort_preferences: SortPreferences {
-            nodes_sort_by,
-            nodes_sort_asc,
-            pods_sort_by,
-            pods_sort_asc,
-            pvs_sort_by,
-            pvs_sort_asc,
-            pvcs_sort_by,
-            pvcs_sort_asc,
-            namespace_sort_by,
-            namespace_sort_asc,
-        },
-        ai_settings: AiSettings {
-            selected_ai_provider,
-            gemini_api_url,
-            gemini_api_key,
-            amazon_bedrock_model_id,
-            amazon_bedrock_region,
-            mcp_server_url,
-        }
-    };
-
-    let toml_string = toml::to_string(&app_config)?;
+    let toml_string = toml::to_string(app_config)?;
 
     let mut file = OpenOptions::new()
         .write(true)
@@ -149,8 +124,12 @@ pub fn read_app_config_from_file() -> AppConfig {
     let mut config_file_path = app_root_path();
     config_file_path.push(crate::MAIN_CONFIG_FILE_NAME);
 
+    if let Ok(contents) = fs::read_to_string(config_file_path)
+        && let Ok(config) = toml::from_str(&contents) {
+        return config;
+    }
+
     let new_config = AppConfig {
-        // Default configuation
         options: AppOptions {
             last_window_pos_x: 20.0,
             last_window_pos_y: 10.0,
@@ -168,6 +147,12 @@ pub fn read_app_config_from_file() -> AppConfig {
             pvcs_sort_asc: false,
             namespace_sort_by: SortBy::Name,
             namespace_sort_asc: false,
+            deployments: TableSort::default(),
+            statefulsets: TableSort::default(),
+            daemonsets: TableSort::default(),
+            replicasets: TableSort::default(),
+            jobs: TableSort::default(),
+            cronjobs: TableSort::default(),
         },
         ai_settings: AiSettings {
             selected_ai_provider: AiProvider::Gemini,
@@ -179,66 +164,8 @@ pub fn read_app_config_from_file() -> AppConfig {
         },
     };
 
-    let toml_str = match std::fs::read_to_string(config_file_path) {
-        Ok(res) => res,
-        Err(_) => {
-            write_config_to_file(
-                20.0,
-                10.0,
-                1600.0,
-                800.0,
-                SortBy::Name,
-                true,
-                PodSortBy::Age,
-                false,
-                SortBy::Age,
-                false,
-                SortBy::Age,
-                false,
-                SortBy::Name,
-                true,
-                AiProvider::Gemini,
-                "".to_string(),
-                "".to_string(),
-                "".to_string(),
-                "".to_string(),
-                "".to_string(),
-            ).unwrap();
-            to_string(&new_config).unwrap()
-        }
-    };
-
-    // Try to use loaded config. In case of error - create new (backward compatibility)
-    
-
-    match toml::from_str(&toml_str) {
-        Ok(res) => res,
-        Err(_) => {
-            write_config_to_file(
-                20.0,
-                10.0,
-                1600.0,
-                800.0,
-                SortBy::Name,
-                true,
-                PodSortBy::Age,
-                false,
-                SortBy::Age,
-                false,
-                SortBy::Age,
-                false,
-                SortBy::Name,
-                true,
-                AiProvider::Gemini,
-                "".to_string(),
-                "".to_string(),
-                "".to_string(),
-                "".to_string(),
-                "".to_string(),
-            ).unwrap();
-            new_config
-        }
-    }
+    write_config_to_file(&new_config).unwrap();
+    new_config
 }
 
 pub fn window_moved_or_resized(ctx: &Context, app_config: &mut AppConfig) -> bool {
