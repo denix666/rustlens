@@ -46,6 +46,7 @@ struct MemoryStats {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct NodeItem {
     pub name: String,
     pub status: String, // "Ready", "NotReady", "Unknown"

@@ -8,6 +8,7 @@ pub struct PvItem {
     pub name: String,
     pub storage_class: String,
     pub capacity: String,
+    pub capacity_key: Option<u128>,
     pub reclaim_policy: String,
     pub claim: String,
     pub status: String,
@@ -15,6 +16,11 @@ pub struct PvItem {
 }
 
 pub fn convert_pv(pv: PersistentVolume) -> Option<PvItem> {
+    let capacity = pv.spec.as_ref()
+        .and_then(|s| s.capacity.as_ref())
+        .and_then(|cap| cap.get("storage"))
+        .map(|q| q.0.clone())
+        .unwrap_or_else(|| "-".to_string());
     Some(PvItem {
         name: pv.metadata.name.clone()?,
         storage_class: pv
@@ -22,13 +28,8 @@ pub fn convert_pv(pv: PersistentVolume) -> Option<PvItem> {
             .as_ref()
             .and_then(|s| s.storage_class_name.clone())
             .unwrap_or_else(|| "-".to_string()),
-        capacity: pv
-            .spec
-            .as_ref()
-            .and_then(|s| s.capacity.as_ref())
-            .and_then(|cap| cap.get("storage"))
-            .map(|q| q.0.to_string())
-            .unwrap_or_else(|| "-".to_string()),
+        capacity_key: super::storage_quantity::storage_key(&capacity),
+        capacity,
         reclaim_policy: pv
             .spec
             .as_ref()

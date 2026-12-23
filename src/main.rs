@@ -2,7 +2,6 @@
 
 mod ui;
 use flexi_logger::{Duplicate, FileSpec, Logger};
-use serde::{Deserialize, Serialize};
 use ui::*;
 
 mod watchers;
@@ -39,12 +38,6 @@ pub const WATCHER_PAGE_SIZE: u32 = 200;
 pub static ACTUAL_K8S_MINOR_VERSION: OnceLock<u32> = OnceLock::new();
 const CONFIG_DIR: &str = ".local/share/rustlens";
 const MAIN_CONFIG_FILE_NAME: &str = "config.toml";
-
-#[derive(PartialEq, Deserialize, Serialize, Clone, Copy)]
-enum SortBy {
-    Name,
-    Age,
-}
 
 #[derive(PartialEq, Clone)]
 enum Category {
@@ -804,7 +797,7 @@ async fn main() {
                     lazy_start!(leases_started, leases_loading, client, leases, |c, s, l| Box::pin(watch_leases(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_leases: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_leases: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         leases.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -844,68 +837,65 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("leases_scroll").show(ui, |ui| {
                                 egui::Grid::new("leases_grid").striped(true).min_col_width(20.0).max_col_width(630.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Holder");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_leases.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_leases.is_empty() || cur_item_object.contains(&filter_leases) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&lease_details);
-                                                let ns = item.namespace.clone();
-                                                lease_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_lease_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Lease details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_leases.is_empty() {
+                                        visible_leases.retain(|item| item.name.contains(&filter_leases));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.leases, &mut visible_leases,
+                                    );
+                                    for item in visible_leases.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&lease_details);
+                                            let ns = item.namespace.clone();
+                                            lease_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_lease_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Lease details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            if let Some(holder) = &item.holder {
-                                                ui.label(holder);
-                                            } else {
-                                                ui.label("-");
-                                            }
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::coordination::v1::Lease>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::coordination::v1::Lease>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete lease: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        if let Some(holder) = &item.holder {
+                                            ui.label(holder);
+                                        } else {
+                                            ui.label("-");
+                                        }
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::coordination::v1::Lease>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::coordination::v1::Lease>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete lease: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -1315,7 +1305,7 @@ async fn main() {
                     lazy_start!(service_accounts_started, service_accounts_loading, client, service_accounts, |c, s, l| Box::pin(watch_service_accounts(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_service_accounts: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_service_accounts: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         service_accounts.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -1361,62 +1351,60 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("sservice_accounts_scroll").show(ui, |ui| {
                                 egui::Grid::new("service_accounts_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_service_accounts.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_service_accounts.is_empty() || cur_item_object.contains(&filter_service_accounts) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&service_account_details);
-                                                let ns = item.namespace.clone();
-                                                service_account_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_service_account_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Service account details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_service_accounts.is_empty() {
+                                        visible_service_accounts.retain(|item| item.name.contains(&filter_service_accounts));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.service_accounts, &mut visible_service_accounts,
+                                    );
+                                    for item in visible_service_accounts.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&service_account_details);
+                                            let ns = item.namespace.clone();
+                                            service_account_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_service_account_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Service account details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::core::v1::ServiceAccount>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::ServiceAccount>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete ServiceAccount: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::core::v1::ServiceAccount>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::ServiceAccount>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete ServiceAccount: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -1427,7 +1415,7 @@ async fn main() {
                     let ns = namespaces.lock().unwrap();
                     lazy_start!(roles_started, roles_loading, client, roles, |c, s, l| Box::pin(watch_roles(c, s, l)));
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_roles: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_roles: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         roles.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -1473,62 +1461,60 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("roles_scroll").show(ui, |ui| {
                                 egui::Grid::new("roles_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_roles.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_roles.is_empty() || cur_item_object.contains(&filter_roles) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&role_details);
-                                                let ns = item.namespace.clone();
-                                                role_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_role_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Role details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_roles.is_empty() {
+                                        visible_roles.retain(|item| item.name.contains(&filter_roles));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.roles, &mut visible_roles,
+                                    );
+                                    for item in visible_roles.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&role_details);
+                                            let ns = item.namespace.clone();
+                                            role_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_role_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Role details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::rbac::v1::Role>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::rbac::v1::Role>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete Role: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::rbac::v1::Role>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::rbac::v1::Role>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete Role: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -1536,7 +1522,7 @@ async fn main() {
                     }
                 },
                 Category::ClusterRoles => {
-                    let visible_cluster_roles = cluster_roles.lock().unwrap();
+                    let mut visible_cluster_roles = cluster_roles.lock().unwrap().clone();
                     lazy_start!(cluster_roles_started, cluster_roles_loading, client, cluster_roles, |c, s, l| Box::pin(watch_cluster_roles(c, s, l)));
                     ui.horizontal(|ui| {
                         ui.heading(format!("Cluster roles - {}", visible_cluster_roles.len()));
@@ -1562,51 +1548,50 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("cluster_roles_scroll").show(ui, |ui| {
                                 egui::Grid::new("cluster_roles_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_cluster_roles.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_cluster_roles.is_empty() || cur_item_object.contains(&filter_cluster_roles) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&cluster_role_details);
-                                                cluster_role_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_cluster_role_details(client_clone, &name, details).await {
-                                                            log::error!("Cluster role details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_cluster_roles.is_empty() {
+                                        visible_cluster_roles.retain(|item| item.name.contains(&filter_cluster_roles));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.cluster_roles, &mut visible_cluster_roles,
+                                    );
+                                    for item in visible_cluster_roles.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&cluster_role_details);
+                                            cluster_role_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_cluster_role_details(client_clone, &name, details).await {
+                                                        log::error!("Cluster role details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_cluster_yaml_for::<k8s_openapi::api::rbac::v1::ClusterRole>(
-                                                        item.name.clone(),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), None, move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = delete_cluster_role(client_clone, &cur_item.clone()).await {
-                                                                log::error!("Failed to delete cluster role: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_cluster_yaml_for::<k8s_openapi::api::rbac::v1::ClusterRole>(
+                                                    item.name.clone(),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), None, move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = delete_cluster_role(client_clone, &cur_item.clone()).await {
+                                                            log::error!("Failed to delete cluster role: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -1617,7 +1602,7 @@ async fn main() {
                     let ns = namespaces.lock().unwrap();
                     lazy_start!(rbs_started, rb_loading, client, rbs, |c, s, l| Box::pin(watch_rbs(c, s, l)));
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_rbs: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_rbs: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         rbs.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -1663,62 +1648,60 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("rbs_scroll").show(ui, |ui| {
                                 egui::Grid::new("rbs_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_rbs.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_rbs.is_empty() || cur_item_object.contains(&filter_rbs) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&rb_details);
-                                                let ns = item.namespace.clone();
-                                                rb_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_rb_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Role binding details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_rbs.is_empty() {
+                                        visible_rbs.retain(|item| item.name.contains(&filter_rbs));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.role_bindings, &mut visible_rbs,
+                                    );
+                                    for item in visible_rbs.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&rb_details);
+                                            let ns = item.namespace.clone();
+                                            rb_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_rb_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Role binding details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::rbac::v1::RoleBinding>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::rbac::v1::RoleBinding>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete RoleBinding: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::rbac::v1::RoleBinding>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::rbac::v1::RoleBinding>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete RoleBinding: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -1726,7 +1709,7 @@ async fn main() {
                     }
                 },
                 Category::ClusterRoleBindings => {
-                    let visible_cluster_rbs = cluster_rbs.lock().unwrap();
+                    let mut visible_cluster_rbs = cluster_rbs.lock().unwrap().clone();
                     lazy_start!(cluster_rbs_started, cluster_rb_loading, client, cluster_rbs, |c, s, l| Box::pin(watch_cluster_rbs(c, s, l)));
                     ui.horizontal(|ui| {
                         ui.heading(format!("Cluster role bindings - {}", visible_cluster_rbs.len()));
@@ -1752,51 +1735,50 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("cluster_rb_scroll").show(ui, |ui| {
                                 egui::Grid::new("cluster_rb_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_cluster_rbs.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_cluster_rb.is_empty() || cur_item_object.contains(&filter_cluster_rb) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&cluster_rb_details);
-                                                cluster_rb_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_cluster_rb_details(client_clone, &name, details).await {
-                                                            log::error!("Cluster RB details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_cluster_rb.is_empty() {
+                                        visible_cluster_rbs.retain(|item| item.name.contains(&filter_cluster_rb));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.cluster_role_bindings, &mut visible_cluster_rbs,
+                                    );
+                                    for item in visible_cluster_rbs.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&cluster_rb_details);
+                                            cluster_rb_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_cluster_rb_details(client_clone, &name, details).await {
+                                                        log::error!("Cluster RB details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_cluster_yaml_for::<k8s_openapi::api::rbac::v1::ClusterRoleBinding>(
-                                                        item.name.clone(),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), None, move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = delete_cluster_role_binding(client_clone, &cur_item.clone()).await {
-                                                                log::error!("Failed to delete cluster role binding: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_cluster_yaml_for::<k8s_openapi::api::rbac::v1::ClusterRoleBinding>(
+                                                    item.name.clone(),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), None, move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = delete_cluster_role_binding(client_clone, &cur_item.clone()).await {
+                                                            log::error!("Failed to delete cluster role binding: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -1818,7 +1800,7 @@ async fn main() {
                     }
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_helm_releases: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_helm_releases: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         helm_releases.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -1868,55 +1850,50 @@ async fn main() {
                     } else {
                         egui::ScrollArea::vertical().auto_shrink(false).id_salt("helm_releases_scroll").show(ui, |ui| {
                             egui::Grid::new("helm_releases_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
-                                ui.label("Name");
-                                ui.label("Chart");
-                                ui.label("Version");
-                                ui.label("Revision");
-                                ui.label("Namespace");
-                                ui.label("Age");
-                                ui.label("Actions");
-                                ui.end_row();
-                                for item in visible_helm_releases.iter().rev().take(200) {
-                                    let cur_item_object = item.release_name.to_lowercase();
-                                    if filter_helm_releases.is_empty() || cur_item_object.contains(&filter_helm_releases) {
-                                        ui.label(egui::RichText::new(&item.release_name).color(egui::Color32::WHITE));
-                                        if let Some(chart) = &item.chart_name {
-                                            ui.label(chart.to_string());
-                                        } else {
-                                            ui.label("");
-                                        }
-                                        if let Some(ver) = &item.chart_version {
-                                            ui.label(ver.to_string());
-                                        } else {
-                                            ui.label("");
-                                        }
-                                        ui.label(item.revision.to_string());
-                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or_default()).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                            *selected_ns = item.namespace.clone();
-                                        }
-                                        if let Some(ts) = &item.creation_timestamp {
-                                            ui.label(format_age(ts));
-                                        } else {
-                                            ui.label("");
-                                        }
-                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                            ui.set_width(200.0);
-                                            if ui.button(egui::RichText::new("🗑 Uninstall").size(16.0).color(RED_BUTTON)).clicked() {
-                                                let release_name = item.release_name.clone();
-                                                let ns = item.namespace.clone().unwrap_or_else(|| "default".to_string());
-                                                confirmation_dialog.request(release_name.clone(), Some(ns.clone()), move || {
-                                                    tokio::spawn(async move {
-                                                        if let Err(e) = crate::helm_uninstall(&release_name, &ns).await {
-                                                            log::error!("Failed to uninstall helm release: {}", e);
-                                                        }
-                                                    });
-                                                });
-                                                ui.close_kind(egui::UiKind::Menu);
-                                            }
-                                        });
-
-                                        ui.end_row();
+                                if !filter_helm_releases.is_empty() {
+                                    visible_helm_releases.retain(|item| item.release_name.to_lowercase().contains(&filter_helm_releases));
+                                }
+                                config_should_be_saved |= show_resource_headers(
+                                    ui, &mut app_config.sort_preferences.helm_releases, &mut visible_helm_releases,
+                                );
+                                for item in visible_helm_releases.iter().take(200) {
+                                    ui.label(egui::RichText::new(&item.release_name).color(egui::Color32::WHITE));
+                                    if let Some(chart) = &item.chart_name {
+                                        ui.label(chart.to_string());
+                                    } else {
+                                        ui.label("");
                                     }
+                                    if let Some(ver) = &item.chart_version {
+                                        ui.label(ver.to_string());
+                                    } else {
+                                        ui.label("");
+                                    }
+                                    ui.label(item.revision.to_string());
+                                    if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or_default()).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                        *selected_ns = item.namespace.clone();
+                                    }
+                                    if let Some(ts) = &item.creation_timestamp {
+                                        ui.label(format_age(ts));
+                                    } else {
+                                        ui.label("");
+                                    }
+                                    ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                        ui.set_width(200.0);
+                                        if ui.button(egui::RichText::new("🗑 Uninstall").size(16.0).color(RED_BUTTON)).clicked() {
+                                            let release_name = item.release_name.clone();
+                                            let ns = item.namespace.clone().unwrap_or_else(|| "default".to_string());
+                                            confirmation_dialog.request(release_name.clone(), Some(ns.clone()), move || {
+                                                tokio::spawn(async move {
+                                                    if let Err(e) = crate::helm_uninstall(&release_name, &ns).await {
+                                                        log::error!("Failed to uninstall helm release: {}", e);
+                                                    }
+                                                });
+                                            });
+                                            ui.close_kind(egui::UiKind::Menu);
+                                        }
+                                    });
+
+                                    ui.end_row();
                                 }
                             });
                         });
@@ -2014,7 +1991,7 @@ async fn main() {
                     lazy_start!(network_policies_started, network_policies_loading, client, network_policies, |c, s, l| Box::pin(watch_network_policies(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_network_policies: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_network_policies: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         network_policies.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -2024,7 +2001,7 @@ async fn main() {
                         network_policies.lock().unwrap().iter().cloned().collect()
                     };
                     ui.horizontal(|ui| {
-                        ui.heading(format!("PodDisruptionBudgets - {}", visible_network_policies.len()));
+                        ui.heading(format!("Network Policies - {}", visible_network_policies.len()));
                         ui.separator();
                         ui.heading("Namespace - ".to_string());
                         egui::ComboBox::from_id_salt("namespace_combo").selected_text(selected_ns.as_deref().unwrap_or("all")).width(150.0).show_ui(ui, |ui| {
@@ -2053,53 +2030,49 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("network_policies_scroll").show(ui, |ui| {
                                 egui::Grid::new("network_policies_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Pod selecter");
-                                    ui.label("Types");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_network_policies.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_network_policies.is_empty() || cur_item_object.contains(&filter_network_policies) {
-                                            ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR));
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(&item.pod_selector);
-                                            ui.label(&item.policy_types);
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::networking::v1::NetworkPolicy>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::networking::v1::NetworkPolicy>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete NetworkPolicy: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
-                                                }
-                                            });
-                                            ui.end_row();
+                                    if !filter_network_policies.is_empty() {
+                                        visible_network_policies.retain(|item| item.name.contains(&filter_network_policies));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.network_policies, &mut visible_network_policies,
+                                    );
+                                    for item in visible_network_policies.iter().take(200) {
+                                        ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR));
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
                                         }
+                                        ui.label(&item.pod_selector);
+                                        ui.label(&item.policy_types);
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::networking::v1::NetworkPolicy>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::networking::v1::NetworkPolicy>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete NetworkPolicy: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -2110,7 +2083,7 @@ async fn main() {
                     lazy_start!(pdbs_started, pdbs_loading, client, pdbs, |c, s, l| Box::pin(watch_pod_disruption_budgets(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_pdbs: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_pdbs: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         pdbs.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -2149,57 +2122,51 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pdbs_scroll").show(ui, |ui| {
                                 egui::Grid::new("pdbs_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Min available");
-                                    ui.label("Max unavailable");
-                                    ui.label("Current/Desired healthy");
-                                    ui.label("Allowed disruptions");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_pdbs.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_pdbs.is_empty() || cur_item_object.contains(&filter_pdbs) {
-                                            ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR));
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(item.min_available.clone().unwrap_or_else(|| "-".to_string()));
-                                            ui.label(item.max_unavailable.clone().unwrap_or_else(|| "-".to_string()));
-                                            ui.label(format!("{} / {}", &item.current_healthy, &item.desired_healthy));
-                                            ui.label(format!("{}", &item.allowed_disruptions));
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::policy::v1::PodDisruptionBudget>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::policy::v1::PodDisruptionBudget>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete pdb: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
-                                                }
-                                            });
-                                            ui.end_row();
+                                    if !filter_pdbs.is_empty() {
+                                        visible_pdbs.retain(|item| item.name.contains(&filter_pdbs));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.pod_disruption_budgets, &mut visible_pdbs,
+                                    );
+                                    for item in visible_pdbs.iter().take(200) {
+                                        ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR));
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
                                         }
+                                        ui.label(item.min_available.clone().unwrap_or_else(|| "-".to_string()));
+                                        ui.label(item.max_unavailable.clone().unwrap_or_else(|| "-".to_string()));
+                                        ui.label(format!("{} / {}", &item.current_healthy, &item.desired_healthy));
+                                        ui.label(format!("{}", &item.allowed_disruptions));
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::policy::v1::PodDisruptionBudget>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::policy::v1::PodDisruptionBudget>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete pdb: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -2256,7 +2223,7 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("daemonsets_scroll").show(ui, |ui| {
                                 egui::Grid::new("daemonsets_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     visible_daemonsets.retain(|item| item.name.contains(&filter_daemonsets));
-                                    config_should_be_saved |= show_workload_headers(
+                                    config_should_be_saved |= show_resource_headers(
                                         ui, &mut app_config.sort_preferences.daemonsets, &mut visible_daemonsets,
                                     );
                                     for item in visible_daemonsets.iter().take(200) {
@@ -2480,7 +2447,7 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("replicasets_scroll").show(ui, |ui| {
                                 egui::Grid::new("replicasets_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     visible_replicasets.retain(|item| item.name.contains(&filter_replicasets));
-                                    config_should_be_saved |= show_workload_headers(
+                                    config_should_be_saved |= show_resource_headers(
                                         ui, &mut app_config.sort_preferences.replicasets, &mut visible_replicasets,
                                     );
                                     for item in visible_replicasets.iter().take(200) {
@@ -2563,7 +2530,7 @@ async fn main() {
                     lazy_start!(ingresses_started, ingresses_loading, client, ingresses, |c, s, l| Box::pin(watch_ingresses(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_ingresses: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_ingresses: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         ingresses.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -2609,70 +2576,64 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("ingresses_scroll").show(ui, |ui| {
                                 egui::Grid::new("ingresses_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Host");
-                                    ui.label("Paths");
-                                    ui.label("Service");
-                                    ui.label("Tls");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_ingresses.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_ingresses.is_empty() || cur_item_object.contains(&filter_ingresses) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&ingress_details);
-                                                let ns = item.namespace.clone();
-                                                ingress_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_ingress_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Ingress details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_ingresses.is_empty() {
+                                        visible_ingresses.retain(|item| item.name.contains(&filter_ingresses));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.ingresses, &mut visible_ingresses,
+                                    );
+                                    for item in visible_ingresses.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&ingress_details);
+                                            let ns = item.namespace.clone();
+                                            ingress_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_ingress_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Ingress details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(item.host.to_string());
-                                            ui.label(item.paths.to_string());
-                                            ui.label(item.service.to_string());
-                                            ui.label(item.tls.to_string());
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::networking::v1::Ingress>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::networking::v1::Ingress>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete ingress: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.host.to_string());
+                                        ui.label(item.paths.to_string());
+                                        ui.label(item.service.to_string());
+                                        ui.label(item.tls.to_string());
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::networking::v1::Ingress>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::networking::v1::Ingress>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete ingress: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -2769,72 +2730,66 @@ async fn main() {
                         if storage_classes.lock().unwrap().is_empty() {
                             show_empty(ui);
                         } else {
-                            let scs_list = storage_classes.lock().unwrap();
+                            let mut scs_list: Vec<_> = storage_classes.lock().unwrap().iter()
+                                .filter(|item| item.name.contains(&filter_scs)).cloned().collect();
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("scs_scroll").show(ui, |ui| {
                                 egui::Grid::new("scs_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Provisioner");
-                                    ui.label("Reclaim policy");
-                                    ui.label("Volume binding mode");
-                                    ui.label("Default class");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in scs_list.iter().rev().take(200) {
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.storage_classes, &mut scs_list,
+                                    );
+                                    for item in scs_list.iter().take(200) {
                                         let cur_item_object = &item.name;
-                                        if filter_scs.is_empty() || cur_item_object.contains(&filter_scs) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&sc_details);
-                                                sc_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_sc_details(client_clone, &name, details).await {
-                                                            log::error!("StorageClass details fetch failed: {:?}", e);
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = cur_item_object.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&sc_details);
+                                            sc_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_sc_details(client_clone, &name, details).await {
+                                                        log::error!("StorageClass details fetch failed: {:?}", e);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        ui.label(item.provisioner.to_string());
+                                        ui.label(item.reclaim_policy.to_string());
+                                        ui.label(item.volume_binding_mode.to_string());
+                                        ui.label(item.is_default.to_string());
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                let name = item.name.clone();
+                                                let client = client.clone();
+                                                let yaml_editor_window = Arc::clone(&yaml_editor_window);
+                                                tokio::spawn(async move {
+                                                    match get_yaml_global::<k8s_openapi::api::storage::v1::StorageClass>(client, &name).await {
+                                                        Ok(yaml) => {
+                                                            let mut editor = yaml_editor_window.lock().unwrap();
+                                                            editor.content = yaml;
+                                                            editor.show = true;
+                                                        }
+                                                        Err(e) => {
+                                                            log::error!("Failed to get YAML: {}", e);
                                                         }
                                                     }
                                                 });
                                             }
-                                            ui.label(item.provisioner.to_string());
-                                            ui.label(item.reclaim_policy.to_string());
-                                            ui.label(item.volume_binding_mode.to_string());
-                                            ui.label(item.is_default.to_string());
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    let name = item.name.clone();
-                                                    let client = client.clone();
-                                                    let yaml_editor_window = Arc::clone(&yaml_editor_window);
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), None, move || {
                                                     tokio::spawn(async move {
-                                                        match get_yaml_global::<k8s_openapi::api::storage::v1::StorageClass>(client, &name).await {
-                                                            Ok(yaml) => {
-                                                                let mut editor = yaml_editor_window.lock().unwrap();
-                                                                editor.content = yaml;
-                                                                editor.show = true;
-                                                            }
-                                                            Err(e) => {
-                                                                log::error!("Failed to get YAML: {}", e);
-                                                            }
+                                                        if let Err(err) = crate::delete_storage_class(Arc::clone(&client_clone), &cur_item).await {
+                                                            log::error!("Failed to delete storage class: {}", err);
                                                         }
                                                     });
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), None, move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_storage_class(Arc::clone(&client_clone), &cur_item).await {
-                                                                log::error!("Failed to delete storage class: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu)
-                                                }
-                                            });
-                                            ui.end_row();
-                                        }
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu)
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -2859,47 +2814,14 @@ async fn main() {
                         if pvs.lock().unwrap().is_empty() {
                             show_empty(ui);
                         } else {
-                            let pvs_list = pvs.lock().unwrap();
+                            let mut sorted_pvs = pvs.lock().unwrap().clone();
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pvs_scroll").show(ui, |ui| {
                                 egui::Grid::new("pvs_grid").striped(true).min_col_width(20.0).max_col_width(600.0).show(ui, |ui| {
-                                    if ui.label("Name").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.pvs_sort_by == SortBy::Name {
-                                            app_config.sort_preferences.pvs_sort_asc = !app_config.sort_preferences.pvs_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.pvs_sort_by = SortBy::Name;
-                                            app_config.sort_preferences.pvs_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Storage class");
-                                    ui.label("Capacity");
-                                    ui.label("Claim");
-                                    ui.label("Reclaim policy");
-                                    ui.label("Status");
-                                    if ui.label("Age").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.pvs_sort_by == SortBy::Age {
-                                            app_config.sort_preferences.pvs_sort_asc = !app_config.sort_preferences.pvs_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.pvs_sort_by = SortBy::Age;
-                                            app_config.sort_preferences.pvs_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    let mut sorted_pvs: Vec<_> = pvs_list.iter().cloned().collect();
-                                    sorted_pvs.sort_by(|a, b| {
-                                        let ord = match app_config.sort_preferences.pvs_sort_by {
-                                            SortBy::Name => a.name.cmp(&b.name),
-                                            SortBy::Age => {
-                                                let at = a.creation_timestamp.as_ref();
-                                                let bt = b.creation_timestamp.as_ref();
-                                                at.cmp(&bt)
-                                            }
-                                        };
-                                        if app_config.sort_preferences.pvs_sort_asc { ord } else { ord.reverse() }
-                                    });
-                                    for item in sorted_pvs.iter() {
+                                    let sort = &mut app_config.sort_preferences;
+                                    config_should_be_saved |= show_flat_sort_headers(
+                                        ui, &mut sort.pvs_sort_by, &mut sort.pvs_sort_asc, &mut sorted_pvs,
+                                    );
+                                    for item in &sorted_pvs {
                                         let cur_item_object = &item.name;
                                         let cur_item_claim = &item.claim;
                                         if filter_pvs.is_empty() || cur_item_object.contains(&filter_pvs) || cur_item_claim.contains(&filter_pvs) {
@@ -2921,7 +2843,7 @@ async fn main() {
                                             ui.label(item.claim.to_string());
                                             ui.label(egui::RichText::new(&item.reclaim_policy).color(item_color(&item.reclaim_policy)));
                                             ui.label(egui::RichText::new(&item.status).color(item_color(&item.status)));
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
+                                            ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
                                             ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
                                                 ui.set_width(200.0);
                                                 if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
@@ -2966,7 +2888,7 @@ async fn main() {
                     lazy_start!(pvcs_started, pvcs_loading, client, pvcs, |c, s, l| Box::pin(watch_pvcs(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_pvcs: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_pvcs: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         pvcs.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -3012,44 +2934,11 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pvcs_scroll").show(ui, |ui| {
                                 egui::Grid::new("pvcs_grid").striped(true).min_col_width(20.0).max_col_width(600.0).show(ui, |ui| {
-                                    if ui.label("Name").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.pvcs_sort_by == SortBy::Name {
-                                            app_config.sort_preferences.pvcs_sort_asc = !app_config.sort_preferences.pvcs_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.pvcs_sort_by = SortBy::Name;
-                                            app_config.sort_preferences.pvcs_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Namespace");
-                                    ui.label("StorageClass");
-                                    ui.label("Volume");
-                                    ui.label("Size");
-                                    ui.label("Status");
-                                    if ui.label("Age").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.pvcs_sort_by == SortBy::Age {
-                                            app_config.sort_preferences.pvcs_sort_asc = !app_config.sort_preferences.pvcs_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.pvcs_sort_by = SortBy::Age;
-                                            app_config.sort_preferences.pvcs_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    let mut sorted_pvcs = visible_pvcs.clone();
-                                    sorted_pvcs.sort_by(|a, b| {
-                                        let ord = match app_config.sort_preferences.pvcs_sort_by {
-                                            SortBy::Name => a.name.cmp(&b.name),
-                                            SortBy::Age => {
-                                                let at = a.creation_timestamp.as_ref();
-                                                let bt = b.creation_timestamp.as_ref();
-                                                at.cmp(&bt)
-                                            }
-                                        };
-                                        if app_config.sort_preferences.pvcs_sort_asc { ord } else { ord.reverse() }
-                                    });
-                                    for item in sorted_pvcs.iter() {
+                                    let sort = &mut app_config.sort_preferences;
+                                    config_should_be_saved |= show_flat_sort_headers(
+                                        ui, &mut sort.pvcs_sort_by, &mut sort.pvcs_sort_asc, &mut visible_pvcs,
+                                    );
+                                    for item in &visible_pvcs {
                                         let cur_item_object = &item.name;
                                         if filter_pvcs.is_empty() || cur_item_object.contains(&filter_pvcs) {
                                             if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -3073,7 +2962,7 @@ async fn main() {
                                             ui.label(item.volume_name.to_string());
                                             ui.label(item.size.to_string());
                                             ui.label(egui::RichText::new(&item.status).color(item_color(&item.status)));
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
+                                            ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
                                             ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
                                                 ui.set_width(200.0);
                                                 if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
@@ -3115,7 +3004,7 @@ async fn main() {
                     lazy_start!(endpoints_started, endpoints_loading, client, endpoints, |c, s, l| Box::pin(watch_endpoints(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_endpoints: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_endpoints: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         endpoints.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -3154,68 +3043,64 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("endpoints_scroll").show(ui, |ui| {
                                 egui::Grid::new("endpoints_grid").striped(true).min_col_width(20.0).max_col_width(600.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Addresses");
-                                    ui.label("Ports");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_endpoints.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_endpoints.is_empty() || cur_item_object.contains(&filter_endpoints) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&endpoint_details);
-                                                let ns = item.namespace.clone();
-                                                endpoint_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_endpoint_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Endpoint details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_endpoints.is_empty() {
+                                        visible_endpoints.retain(|item| item.name.contains(&filter_endpoints));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.endpoints, &mut visible_endpoints,
+                                    );
+                                    for item in visible_endpoints.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&endpoint_details);
+                                            let ns = item.namespace.clone();
+                                            endpoint_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_endpoint_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Endpoint details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            //ui.label(format!("{}", &item.addresses));
-                                            ui.add(egui::Label::new(egui::RichText::new(item.addresses.to_string())).wrap());
-                                            ui.label(format!("{:?}", &item.ports));
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::core::v1::Endpoints>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                    ui.close_kind(egui::UiKind::Menu);
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::Endpoints>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete endpoints: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        //ui.label(format!("{}", &item.addresses));
+                                        ui.add(egui::Label::new(egui::RichText::new(item.addresses.to_string())).wrap());
+                                        ui.label(format!("{:?}", &item.ports));
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::core::v1::Endpoints>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::Endpoints>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete endpoints: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -3266,7 +3151,7 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("jobs_scroll").show(ui, |ui| {
                                 egui::Grid::new("jobs_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     visible_jobs.retain(|item| item.name.contains(&filter_jobs));
-                                    config_should_be_saved |= show_workload_headers(
+                                    config_should_be_saved |= show_resource_headers(
                                         ui, &mut app_config.sort_preferences.jobs, &mut visible_jobs,
                                     );
                                     for item in visible_jobs.iter().take(200) {
@@ -3331,7 +3216,7 @@ async fn main() {
                     lazy_start!(services_started, services_loading, client, services, |c, s, l| Box::pin(watch_services(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_services: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_services: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         services.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -3377,73 +3262,66 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("services_scroll").show(ui, |ui| {
                                 egui::Grid::new("services_grid").striped(true).min_col_width(20.0).max_col_width(400.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Type");
-                                    ui.label("Cluster IP");
-                                    ui.label("External IP");
-                                    ui.label("Status");
-                                    ui.label("Age");
-                                    ui.label("Ports");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_services.iter().rev() {
-                                        let cur_item_object = &item.name;
-                                        if filter_services.is_empty() || cur_item_object.contains(&filter_services) || item.svc_type.to_lowercase().contains(&filter_services) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&service_details);
-                                                let ns = item.namespace.clone();
-                                                service_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_service_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Service details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_services.is_empty() {
+                                        visible_services.retain(|item| item.name.contains(&filter_services) || item.svc_type.to_lowercase().contains(&filter_services));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.services, &mut visible_services,
+                                    );
+                                    for item in &visible_services {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&service_details);
+                                            let ns = item.namespace.clone();
+                                            service_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_service_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Service details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(item.svc_type.to_string());
-                                            ui.label(format!("{:?}", &item.cluster_ip));
-                                            ui.label(format!("{:?}", &item.external_ip));
-                                            ui.label(format!("{:?}", &item.status));
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.label(egui::RichText::new(&item.ports).color(egui::Color32::LIGHT_YELLOW));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::core::v1::Service>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                    ui.close_kind(egui::UiKind::Menu);
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::Service>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete service: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.svc_type.to_string());
+                                        ui.label(format!("{:?}", &item.cluster_ip));
+                                        ui.label(format!("{:?}", &item.external_ip));
+                                        ui.label(format!("{:?}", &item.status));
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.label(egui::RichText::new(&item.ports).color(egui::Color32::LIGHT_YELLOW));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::core::v1::Service>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::Service>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete service: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -3494,7 +3372,7 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("cronjobs_scroll").show(ui, |ui| {
                                 egui::Grid::new("cronjobs_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     visible_cronjobs.retain(|item| item.name.contains(&filter_cronjobs));
-                                    config_should_be_saved |= show_workload_headers(
+                                    config_should_be_saved |= show_resource_headers(
                                         ui, &mut app_config.sort_preferences.cronjobs, &mut visible_cronjobs,
                                     );
                                     for item in visible_cronjobs.iter().take(200) {
@@ -3625,7 +3503,7 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("statefulsets_scroll").show(ui, |ui| {
                                 egui::Grid::new("statefulsets_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     visible_statefulsets.retain(|item| item.name.contains(&filter_statefulsets));
-                                    config_should_be_saved |= show_workload_headers(
+                                    config_should_be_saved |= show_resource_headers(
                                         ui, &mut app_config.sort_preferences.statefulsets, &mut visible_statefulsets,
                                     );
                                     for item in visible_statefulsets.iter().take(200) {
@@ -3763,50 +3641,14 @@ async fn main() {
                         if nodes.lock().unwrap().is_empty() {
                             show_empty(ui);
                         } else {
-                            let nodes = nodes.lock().unwrap();
+                            let mut sorted_nodes = nodes.lock().unwrap().clone();
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("node_scroll").hscroll(true).show(ui, |ui| {
                                 egui::Grid::new("node_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
-                                    ui.label(""); // For hightlight
-                                    if ui.label("Name").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.nodes_sort_by == SortBy::Name {
-                                            app_config.sort_preferences.nodes_sort_asc = !app_config.sort_preferences.nodes_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.nodes_sort_by = SortBy::Name;
-                                            app_config.sort_preferences.nodes_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("CPU");
-                                    ui.label("Memory");
-                                    ui.label("Storage");
-                                    ui.label("Taints");
-                                    ui.label("Labels");
-                                    ui.label("Version");
-                                    ui.label("Role");
-                                    if ui.label("Age").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.nodes_sort_by == SortBy::Age {
-                                            app_config.sort_preferences.nodes_sort_asc = !app_config.sort_preferences.nodes_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.nodes_sort_by = SortBy::Age;
-                                            app_config.sort_preferences.nodes_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Status");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    let mut sorted_nodes = nodes.clone();
-                                    sorted_nodes.sort_by(|a, b| {
-                                        let ord = match app_config.sort_preferences.nodes_sort_by {
-                                            SortBy::Name => a.name.cmp(&b.name),
-                                            SortBy::Age => {
-                                                let at = a.creation_timestamp.as_ref();
-                                                let bt = b.creation_timestamp.as_ref();
-                                                at.cmp(&bt)
-                                            }
-                                        };
-                                        if app_config.sort_preferences.nodes_sort_asc { ord } else { ord.reverse() }
-                                    });
+                                    ui.label(""); // Row highlight
+                                    let sort = &mut app_config.sort_preferences;
+                                    config_should_be_saved |= show_flat_sort_headers(
+                                        ui, &mut sort.nodes_sort_by, &mut sort.nodes_sort_asc, &mut sorted_nodes,
+                                    );
                                     for item in sorted_nodes.iter() {
                                         let cur_item_name = &item.name;
                                         if filter_nodes.is_empty() || cur_item_name.contains(&filter_nodes) {
@@ -3889,7 +3731,7 @@ async fn main() {
 
                                             ui.label(item.roles.join(", ").to_string());
 
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
+                                            ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
 
                                             let node_status = egui::RichText::new(&item.status).color(item_color(&item.status));
                                             let scheduling_status = match item.scheduling_disabled {
@@ -3897,37 +3739,16 @@ async fn main() {
                                                 false => egui::RichText::new(""),
                                             };
 
-                                            let mut disk_pressure_status = egui::RichText::new("");
-                                            if let Some(taints) = &item.taints {
-                                                let has_disk_pressure = taints.iter().any(|taint| {
-                                                    taint.key == "node.kubernetes.io/disk-pressure" &&
-                                                    taint.value.as_deref().unwrap_or("").is_empty() &&
-                                                    taint.effect == "NoSchedule"
-                                                });
-
-                                                if has_disk_pressure {
-                                                    disk_pressure_status = egui::RichText::new("DiskPressure").color(egui::Color32::MAGENTA);
-                                                }
-                                            }
-
-                                            let mut memory_pressure_status = egui::RichText::new("");
-                                            if let Some(taints) = &item.taints {
-                                                let has_memory_pressure = taints.iter().any(|taint| {
-                                                    taint.key == "node.kubernetes.io/memory-pressure" &&
-                                                    taint.value.as_deref().unwrap_or("").is_empty() &&
-                                                    taint.effect == "NoSchedule"
-                                                });
-
-                                                if has_memory_pressure {
-                                                    memory_pressure_status = egui::RichText::new("MemoryPressure").color(egui::Color32::MAGENTA);
-                                                }
-                                            }
-
+                                            let (disk_pressure, memory_pressure) = workloads::node_pressure(item);
                                             ui.horizontal(|ui| {
                                                 ui.label(node_status);
                                                 ui.label(scheduling_status);
-                                                ui.label(disk_pressure_status);
-                                                ui.label(memory_pressure_status);
+                                                if disk_pressure {
+                                                    ui.colored_label(Color32::MAGENTA, "DiskPressure");
+                                                }
+                                                if memory_pressure {
+                                                    ui.colored_label(Color32::MAGENTA, "MemoryPressure");
+                                                }
                                             });
 
                                             let action_button = ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
@@ -4033,46 +3854,15 @@ async fn main() {
                         if namespaces.lock().unwrap().is_empty() {
                             show_empty(ui);
                         } else {
-                            let ns = namespaces.lock().unwrap();
+                            let mut sorted_ns = namespaces.lock().unwrap().clone();
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("namespace_scroll").show(ui, |ui| {
                                 egui::Grid::new("namespace_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     ui.label("");
-                                    if ui.label("Name").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.namespace_sort_by == SortBy::Name {
-                                            app_config.sort_preferences.namespace_sort_asc = !app_config.sort_preferences.namespace_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.namespace_sort_by = SortBy::Name;
-                                            app_config.sort_preferences.namespace_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Phase");
-                                    ui.label("Labels");
-                                    if ui.label("Age").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.namespace_sort_by == SortBy::Age {
-                                            app_config.sort_preferences.namespace_sort_asc = !app_config.sort_preferences.namespace_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.namespace_sort_by = SortBy::Age;
-                                            app_config.sort_preferences.namespace_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    let mut sorted_ns = ns.clone();
-                                    sorted_ns.sort_by(|a, b| {
-                                        let ord = match app_config.sort_preferences.namespace_sort_by {
-                                            SortBy::Name => a.name.cmp(&b.name),
-                                            SortBy::Age => {
-                                                let at = &a.creation_timestamp;
-                                                let bt = &b.creation_timestamp;
-                                                at.cmp(bt)
-                                            }
-                                        };
-                                        if app_config.sort_preferences.namespace_sort_asc { ord } else { ord.reverse() }
-                                    });
-
-                                    for item in sorted_ns.iter_mut() {
+                                    let sort = &mut app_config.sort_preferences;
+                                    config_should_be_saved |= show_flat_sort_headers(
+                                        ui, &mut sort.namespace_sort_by, &mut sort.namespace_sort_asc, &mut sorted_ns,
+                                    );
+                                    for item in &sorted_ns {
                                         let cur_item_name = &item.name;
                                         if filter_namespaces.is_empty() || cur_item_name.contains(&filter_namespaces) {
                                             if selected_namespace_clone.lock().unwrap().is_some() && selected_namespace_clone.lock().unwrap().as_ref().unwrap() == &item.name {
@@ -4100,7 +3890,7 @@ async fn main() {
                                                 ui.label("-");
                                             }
 
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
+                                            ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
                                             ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
                                                 ui.set_width(200.0);
 
@@ -4404,7 +4194,7 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("deployments_scroll").show(ui, |ui| {
                                 egui::Grid::new("deployments_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     visible_deployments.retain(|item| item.name.contains(&filter_deployments));
-                                    config_should_be_saved |= show_workload_headers(
+                                    config_should_be_saved |= show_resource_headers(
                                         ui, &mut app_config.sort_preferences.deployments, &mut visible_deployments,
                                     );
                                     for item in &visible_deployments {
@@ -4496,7 +4286,7 @@ async fn main() {
                     lazy_start!(secrets_started, secrets_loading, client, secrets, |c, s, l| Box::pin(watch_secrets(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_secrets: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_secrets: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         secrets.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -4542,64 +4332,61 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("secrets_scroll").show(ui, |ui| {
                                 egui::Grid::new("secrets_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Type");
-                                    ui.label("Age");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    for item in visible_secrets.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_secrets.is_empty() || cur_item_object.contains(&filter_secrets) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&secret_details);
-                                                let ns = item.namespace.clone();
-                                                secret_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_secret_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Secret details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_secrets.is_empty() {
+                                        visible_secrets.retain(|item| item.name.contains(&filter_secrets));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.secrets, &mut visible_secrets,
+                                    );
+                                    for item in visible_secrets.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&secret_details);
+                                            let ns = item.namespace.clone();
+                                            secret_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_secret_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Secret details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(item.secret_type.to_string());
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::core::v1::Secret>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::Secret>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete secret: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.secret_type.to_string());
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::core::v1::Secret>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::Secret>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete secret: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -4610,7 +4397,7 @@ async fn main() {
                     lazy_start!(configmaps_started, configmaps_loading, client, configmaps, |c, s, l| Box::pin(watch_configmaps(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_configmaps: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_configmaps: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         configmaps.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -4656,70 +4443,65 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("configmaps_scroll").show(ui, |ui| {
                                 egui::Grid::new("configmaps_grid").striped(true).min_col_width(20.0).max_col_width(430.0).show(ui, |ui| {
-                                    ui.label("Name");
-                                    ui.label("Namespace");
-                                    ui.label("Type");
-                                    ui.label("Age");
-                                    ui.label("Keys");
-                                    ui.label("Actions");
-                                    ui.end_row();
-
-                                    for item in visible_configmaps.iter().rev().take(200) {
-                                        let cur_item_object = &item.name;
-                                        if filter_configmaps.is_empty() || cur_item_object.contains(&filter_configmaps) {
-                                            if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                let name = cur_item_object.clone();
-                                                let client_clone = Arc::clone(&client);
-                                                let details = Arc::clone(&configmap_details);
-                                                let ns = item.namespace.clone();
-                                                configmap_details_window.show = true;
-                                                tokio::spawn({
-                                                    async move {
-                                                        if let Err(e) = get_configmap_details(client_clone, &name, ns, details).await {
-                                                            log::error!("Configmap details fetch failed: {:?}", e);
-                                                        }
+                                    if !filter_configmaps.is_empty() {
+                                        visible_configmaps.retain(|item| item.name.contains(&filter_configmaps));
+                                    }
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.configmaps, &mut visible_configmaps,
+                                    );
+                                    for item in visible_configmaps.iter().take(200) {
+                                        if ui.label(egui::RichText::new(&item.name).color(ITEM_NAME_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            let name = item.name.clone();
+                                            let client_clone = Arc::clone(&client);
+                                            let details = Arc::clone(&configmap_details);
+                                            let ns = item.namespace.clone();
+                                            configmap_details_window.show = true;
+                                            tokio::spawn({
+                                                async move {
+                                                    if let Err(e) = get_configmap_details(client_clone, &name, ns, details).await {
+                                                        log::error!("Configmap details fetch failed: {:?}", e);
                                                     }
-                                                });
-                                            }
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(item.type_.to_string());
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            ui.label(item.keys.join(", ").to_string());
-
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::core::v1::ConfigMap>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-
-                                                if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
-                                                    let cur_item = item.name.clone();
-                                                    let cur_ns = item.namespace.clone();
-                                                    let client_clone = Arc::clone(&client);
-                                                    confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
-                                                        tokio::spawn(async move {
-                                                            if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::ConfigMap>(
-                                                                cur_item.clone(),
-                                                                cur_ns.as_deref(),
-                                                                client_clone,
-                                                            ).await {
-                                                                log::error!("Failed to delete configmap: {}", err);
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.close_kind(egui::UiKind::Menu);
                                                 }
                                             });
-                                            ui.end_row();
                                         }
+                                        if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
+                                        }
+                                        ui.label(item.type_.to_string());
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        ui.label(item.keys.join(", ").to_string());
+
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::core::v1::ConfigMap>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+
+                                            if ui.button(egui::RichText::new("🗑 Delete").size(16.0).color(RED_BUTTON)).clicked() {
+                                                let cur_item = item.name.clone();
+                                                let cur_ns = item.namespace.clone();
+                                                let client_clone = Arc::clone(&client);
+                                                confirmation_dialog.request(cur_item.clone(), cur_ns.clone(), move || {
+                                                    tokio::spawn(async move {
+                                                        if let Err(err) = crate::delete_namespaced_component_for::<k8s_openapi::api::core::v1::ConfigMap>(
+                                                            cur_item.clone(),
+                                                            cur_ns.as_deref(),
+                                                            client_clone,
+                                                        ).await {
+                                                            log::error!("Failed to delete configmap: {}", err);
+                                                        }
+                                                    });
+                                                });
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });
@@ -4730,7 +4512,7 @@ async fn main() {
                     lazy_start!(events_started, events_loading, client, events, |c, s, l| Box::pin(watch_events(c, s, l)));
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_events: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_events: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         events.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -4772,56 +4554,42 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("events_scroll").show(ui, |ui| {
                                 egui::Grid::new("events_grid").striped(true).min_col_width(20.0).max_col_width(400.0).show(ui, |ui| {
-                                    ui.label("Time");
-                                    ui.label("Type");
-                                    ui.label("Age");
-                                    ui.label("Namespace");
-                                    ui.label("Reason");
-                                    ui.label("Count");
-                                    ui.label("Object");
-                                    ui.label("Message");
-                                    ui.label("Actions");
-                                    ui.end_row();
+                                    visible_events.retain(|item| {
+                                        (!filter_warnings || item.event_type == "Warning")
+                                            && (filter_events.is_empty() || item.involved_object.contains(&filter_events)
+                                                || item.message.contains(&filter_events))
+                                    });
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.events, &mut visible_events,
+                                    );
                                     let take_num: usize = match selected_ns.as_deref() {
                                         Some("all") => 1000,
                                         Some(_) => 6000,
                                         None => 500,
                                     };
-                                    for item in visible_events.iter().rev().take(take_num) {
-                                        let cur_item_object = &item.involved_object;
-                                        let cur_item_message = &item.message;
-
-                                        let passes_text_filter = filter_events.is_empty() || cur_item_object.contains(&filter_events) || cur_item_message.contains(&filter_events);
-                                        let passes_warning_filter = !filter_warnings || item.event_type == "Warning";
-
-                                        if passes_text_filter && passes_warning_filter {
-                                            ui.label(&item.timestamp);
-                                            ui.label(egui::RichText::new(&item.event_type).color(item_color(&item.event_type)));
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
-                                            if ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                *selected_ns = item.namespace.clone();
-                                            }
-                                            ui.label(&item.reason);
-                                            if let Some(count) = &item.count {
-                                                ui.label(count.to_string());
-                                            } else {
-                                                ui.label("0");
-                                            }
-                                            ui.label(&item.involved_object);
-                                            ui.label(&item.message);
-                                            ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
-                                                ui.set_width(200.0);
-                                                if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
-                                                    crate::edit_yaml_for::<k8s_openapi::api::core::v1::Event>(
-                                                        item.name.clone(),
-                                                        item.namespace.clone().unwrap_or_else(|| "default".to_string()),
-                                                        Arc::clone(&yaml_editor_window),
-                                                        Arc::clone(&client)
-                                                    );
-                                                }
-                                            });
-                                            ui.end_row();
+                                    for item in visible_events.iter().take(take_num) {
+                                        ui.label(item.timestamp.as_ref().map(|t| t.0.to_string()).unwrap_or_else(|| "N/A".into()));
+                                        ui.label(egui::RichText::new(&item.event_type).color(item_color(&item.event_type)));
+                                        ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
+                                        if ui.label(egui::RichText::new(item.namespace.as_deref().unwrap_or_default()).color(NAMESPACE_COLUMN_COLOR)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            *selected_ns = item.namespace.clone();
                                         }
+                                        ui.label(&item.reason);
+                                        ui.label(item.count.to_string());
+                                        ui.label(&item.involved_object);
+                                        ui.label(&item.message);
+                                        ui.menu_button(egui::RichText::new(ACTIONS_MENU_LABEL).size(ACTIONS_MENU_BUTTON_SIZE).color(MENU_BUTTON), |ui| {
+                                            ui.set_width(200.0);
+                                            if ui.button(egui::RichText::new("✏ Edit").size(16.0).color(GREEN_BUTTON)).clicked() {
+                                                crate::edit_yaml_for::<k8s_openapi::api::core::v1::Event>(
+                                                    item.name.clone(),
+                                                    item.namespace.clone().unwrap_or_else(|| "default".to_string()),
+                                                    Arc::clone(&yaml_editor_window),
+                                                    Arc::clone(&client)
+                                                );
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
                             });

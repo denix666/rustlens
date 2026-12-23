@@ -12,6 +12,7 @@ pub mod deployment;
 pub mod statefulset;
 pub mod replicaset;
 pub mod storage_class;
+mod storage_quantity;
 pub mod namespace;
 pub mod event;
 pub mod csi_driver;

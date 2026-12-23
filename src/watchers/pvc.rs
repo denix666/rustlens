@@ -9,6 +9,7 @@ pub struct PvcItem {
     pub name: String,
     pub storage_class: String,
     pub size: String,
+    pub size_key: Option<u128>,
     pub volume_name: String,
     pub status: String,
     pub creation_timestamp: Option<Time>,
@@ -16,6 +17,12 @@ pub struct PvcItem {
 }
 
 pub fn convert_pvc(pvc: PersistentVolumeClaim) -> Option<PvcItem> {
+    let size = pvc.spec.as_ref()
+        .and_then(|s| s.resources.as_ref())
+        .and_then(|resources| resources.requests.as_ref())
+        .and_then(|r| r.get("storage"))
+        .map(|q| q.0.clone())
+        .unwrap_or_default();
     Some(PvcItem {
         name: pvc.metadata.name.clone()?,
         storage_class: pvc
@@ -23,9 +30,8 @@ pub fn convert_pvc(pvc: PersistentVolumeClaim) -> Option<PvcItem> {
             .as_ref()
             .and_then(|s| s.storage_class_name.clone())
             .unwrap_or_else(|| "-".to_string()),
-        size: pvc.spec.as_ref()
-            .and_then(|s| s.resources.as_ref().unwrap().requests.as_ref())
-            .and_then(|r| r.get("storage")).map(|q| q.0.to_string()).unwrap_or_default(),
+        size_key: super::storage_quantity::storage_key(&size),
+        size,
         volume_name: pvc
             .spec
             .as_ref()
