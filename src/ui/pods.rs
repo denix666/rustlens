@@ -1,4 +1,4 @@
-use crate::config::{PodSortBy, SortPreferences};
+use crate::config::{PodSortBy, TableSort};
 use crate::watchers::PodItem;
 use egui::Ui;
 
@@ -14,12 +14,11 @@ const HEADERS: [(PodSortBy, &str); 9] = [
     (PodSortBy::Node, "Node"),
 ];
 
-pub fn show_pod_headers(ui: &mut Ui, sort: &mut SortPreferences) -> bool {
+pub fn show_pod_headers(ui: &mut Ui, sort: &mut TableSort<PodSortBy>) -> bool {
     ui.label(""); // Row highlight
-    let clicked =
-        super::workloads::sort_headers(ui, &HEADERS, sort.pods_sort_by, sort.pods_sort_asc);
+    let clicked = super::workloads::sort_headers(ui, &HEADERS, sort.column, sort.ascending);
     if let Some(column) = clicked {
-        sort.select_pod_sort(column);
+        sort.select(column);
     }
     clicked.is_some()
 }
@@ -124,30 +123,16 @@ mod tests {
     }
 
     #[test]
-    fn load_previous_preferences_and_round_trip_each_column_and_direction() {
-        let mut sort: SortPreferences = toml::from_str(
-            r#"
-            nodes_sort_by = "Name"
-            nodes_sort_asc = true
-            pods_sort_by = "Age"
-            pods_sort_asc = false
-            pvs_sort_by = "Age"
-            pvs_sort_asc = false
-            pvcs_sort_by = "Age"
-            pvcs_sort_asc = false
-            namespace_sort_by = "Name"
-            namespace_sort_asc = false
-            "#,
-        )
-        .unwrap();
-        assert_eq!(sort.pods_sort_by, PodSortBy::Age);
-        assert!(!sort.pods_sort_asc);
+    fn round_trip_each_column_and_direction() {
+        let mut sort = TableSort::<PodSortBy>::default();
+        assert_eq!(sort.column, PodSortBy::Age);
+        assert!(!sort.ascending);
         for (column, _) in HEADERS {
             for ascending in [true, false, true] {
-                sort.select_pod_sort(column);
+                sort.select(column);
                 sort = toml::from_str(&toml::to_string(&sort).unwrap()).unwrap();
-                assert_eq!(sort.pods_sort_by, column);
-                assert_eq!(sort.pods_sort_asc, ascending);
+                assert_eq!(sort.column, column);
+                assert_eq!(sort.ascending, ascending);
             }
         }
     }

@@ -53,7 +53,7 @@ pub use other::*;
 pub use node_details::*;
 pub use pod_details::*;
 pub use pods::*;
-pub use workloads::{show_flat_sort_headers, show_resource_headers};
+pub use workloads::show_resource_headers;
 pub use deployment_details::*;
 pub use daemonset_details::*;
 pub use configmap_details::*;

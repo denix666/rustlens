@@ -2817,9 +2817,8 @@ async fn main() {
                             let mut sorted_pvs = pvs.lock().unwrap().clone();
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pvs_scroll").show(ui, |ui| {
                                 egui::Grid::new("pvs_grid").striped(true).min_col_width(20.0).max_col_width(600.0).show(ui, |ui| {
-                                    let sort = &mut app_config.sort_preferences;
-                                    config_should_be_saved |= show_flat_sort_headers(
-                                        ui, &mut sort.pvs_sort_by, &mut sort.pvs_sort_asc, &mut sorted_pvs,
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.pvs, &mut sorted_pvs,
                                     );
                                     for item in &sorted_pvs {
                                         let cur_item_object = &item.name;
@@ -2934,9 +2933,8 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pvcs_scroll").show(ui, |ui| {
                                 egui::Grid::new("pvcs_grid").striped(true).min_col_width(20.0).max_col_width(600.0).show(ui, |ui| {
-                                    let sort = &mut app_config.sort_preferences;
-                                    config_should_be_saved |= show_flat_sort_headers(
-                                        ui, &mut sort.pvcs_sort_by, &mut sort.pvcs_sort_asc, &mut visible_pvcs,
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.pvcs, &mut visible_pvcs,
                                     );
                                     for item in &visible_pvcs {
                                         let cur_item_object = &item.name;
@@ -3645,9 +3643,8 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("node_scroll").hscroll(true).show(ui, |ui| {
                                 egui::Grid::new("node_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     ui.label(""); // Row highlight
-                                    let sort = &mut app_config.sort_preferences;
-                                    config_should_be_saved |= show_flat_sort_headers(
-                                        ui, &mut sort.nodes_sort_by, &mut sort.nodes_sort_asc, &mut sorted_nodes,
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.nodes, &mut sorted_nodes,
                                     );
                                     for item in sorted_nodes.iter() {
                                         let cur_item_name = &item.name;
@@ -3858,9 +3855,8 @@ async fn main() {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("namespace_scroll").show(ui, |ui| {
                                 egui::Grid::new("namespace_grid").striped(true).min_col_width(20.0).show(ui, |ui| {
                                     ui.label("");
-                                    let sort = &mut app_config.sort_preferences;
-                                    config_should_be_saved |= show_flat_sort_headers(
-                                        ui, &mut sort.namespace_sort_by, &mut sort.namespace_sort_asc, &mut sorted_ns,
+                                    config_should_be_saved |= show_resource_headers(
+                                        ui, &mut app_config.sort_preferences.namespaces, &mut sorted_ns,
                                     );
                                     for item in &sorted_ns {
                                         let cur_item_name = &item.name;
@@ -3983,9 +3979,9 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pods_scroll").show(ui, |ui| {
                                 egui::Grid::new("pods_grid").striped(true).min_col_width(20.0).max_col_width(400.0).show(ui, |ui| {
-                                    let sort = &mut app_config.sort_preferences;
+                                    let sort = &mut app_config.sort_preferences.pods;
                                     config_should_be_saved |= show_pod_headers(ui, sort);
-                                    sort_pods(&mut visible_pods, sort.pods_sort_by, sort.pods_sort_asc);
+                                    sort_pods(&mut visible_pods, sort.column, sort.ascending);
                                     for item in &visible_pods {
                                         let cur_item_name = &item.name;
                                         let running_on_node: &str;

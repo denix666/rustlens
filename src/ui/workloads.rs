@@ -259,23 +259,6 @@ pub fn show_resource_headers<T: ResourceRow>(
     clicked.is_some()
 }
 
-// Older tables persist the column and direction as separate TOML keys.
-pub fn show_flat_sort_headers<T: ResourceRow>(
-    ui: &mut Ui,
-    column: &mut T::Column,
-    ascending: &mut bool,
-    rows: &mut [T],
-) -> bool {
-    let mut sort = TableSort {
-        column: *column,
-        ascending: *ascending,
-    };
-    let changed = show_resource_headers(ui, &mut sort, rows);
-    *column = sort.column;
-    *ascending = sort.ascending;
-    changed
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,11 +267,11 @@ mod tests {
     #[test]
     fn nodes_keep_existing_order_and_new_tables_have_independent_preferences() {
         let mut sort: SortPreferences = toml::from_str(
-            "nodes_sort_by = 'Age'\nnodes_sort_asc = true\n[events]\ncolumn = 'Reason'\nascending = false",
+            "[nodes]\ncolumn = 'Age'\nascending = true\n[events]\ncolumn = 'Reason'\nascending = false",
         )
         .unwrap();
-        assert_eq!(sort.nodes_sort_by, NodeColumn::Age);
-        assert!(sort.nodes_sort_asc);
+        assert_eq!(sort.nodes.column, NodeColumn::Age);
+        assert!(sort.nodes.ascending);
         let defaults = toml::Value::try_from(&sort).unwrap();
         for key in [
             "service_accounts",
@@ -309,15 +292,15 @@ mod tests {
             assert_eq!(defaults[key]["column"].as_str(), Some("Age"), "{key}");
             assert_eq!(defaults[key]["ascending"].as_bool(), Some(false), "{key}");
         }
-        sort.nodes_sort_by = NodeColumn::Memory;
+        sort.nodes.column = NodeColumn::Memory;
         sort.network_policies
             .select(NetworkPolicyColumn::PodSelector);
         sort.pod_disruption_budgets.select(PdbColumn::Healthy);
         sort.pod_disruption_budgets.select(PdbColumn::Healthy);
         sort.services.select(ServiceColumn::Ports);
         let saved: SortPreferences = toml::from_str(&toml::to_string(&sort).unwrap()).unwrap();
-        assert_eq!(saved.nodes_sort_by, NodeColumn::Memory);
-        assert!(saved.nodes_sort_asc);
+        assert_eq!(saved.nodes.column, NodeColumn::Memory);
+        assert!(saved.nodes.ascending);
         assert_eq!(saved.events.column, EventColumn::Reason);
         assert_eq!(saved.network_policies, sort.network_policies);
         assert!(saved.network_policies.ascending);
@@ -370,19 +353,15 @@ mod tests {
     }
 
     #[test]
-    fn old_preferences_default_to_newest_first_and_save_each_table_independently() {
+    fn missing_tables_default_to_newest_first_and_save_independently() {
         let mut sort: SortPreferences = toml::from_str(
             r#"
-            nodes_sort_by = "Name"
-            nodes_sort_asc = true
-            pods_sort_by = "Restarts"
-            pods_sort_asc = true
-            pvs_sort_by = "Name"
-            pvs_sort_asc = true
-            pvcs_sort_by = "Age"
-            pvcs_sort_asc = false
-            namespace_sort_by = "Name"
-            namespace_sort_asc = false
+            [pods]
+            column = "Restarts"
+            ascending = true
+            [pvs]
+            column = "Name"
+            ascending = true
             "#,
         )
         .unwrap();
@@ -393,10 +372,10 @@ mod tests {
         assert_eq!(sort.replicasets.column, ReplicaSetColumn::Age);
         assert_eq!(sort.jobs.column, JobColumn::Age);
         assert_eq!(sort.cronjobs.column, CronJobColumn::Age);
-        assert_eq!(sort.pvs_sort_by, PvColumn::Name);
-        assert!(sort.pvs_sort_asc);
-        assert_eq!(sort.pvcs_sort_by, PvcColumn::Age);
-        assert_eq!(sort.namespace_sort_by, NamespaceColumn::Name);
+        assert_eq!(sort.pvs.column, PvColumn::Name);
+        assert!(sort.pvs.ascending);
+        assert_eq!(sort.pvcs.column, PvcColumn::Age);
+        assert_eq!(sort.namespaces.column, NamespaceColumn::Name);
         assert_eq!(sort.storage_classes.column, StorageClassColumn::Age);
         assert!(!sort.storage_classes.ascending);
         assert_eq!(sort.events.column, EventColumn::Time);
@@ -409,9 +388,9 @@ mod tests {
         sort.jobs.select(JobColumn::Completions);
         sort.jobs.select(JobColumn::Completions);
         sort.cronjobs.select(CronJobColumn::LastSchedule);
-        sort.pvs_sort_by = PvColumn::Capacity;
-        sort.pvcs_sort_by = PvcColumn::Size;
-        sort.namespace_sort_by = NamespaceColumn::Labels;
+        sort.pvs.column = PvColumn::Capacity;
+        sort.pvcs.column = PvcColumn::Size;
+        sort.namespaces.column = NamespaceColumn::Labels;
         sort.storage_classes
             .select(StorageClassColumn::VolumeBindingMode);
         sort.events.select(EventColumn::Count);
@@ -423,18 +402,18 @@ mod tests {
         assert_eq!(saved.replicasets, sort.replicasets);
         assert_eq!(saved.jobs, sort.jobs);
         assert_eq!(saved.cronjobs, sort.cronjobs);
-        assert_eq!(saved.pvs_sort_by, PvColumn::Capacity);
-        assert!(saved.pvs_sort_asc);
-        assert_eq!(saved.pvcs_sort_by, PvcColumn::Size);
-        assert!(!saved.pvcs_sort_asc);
-        assert_eq!(saved.namespace_sort_by, NamespaceColumn::Labels);
-        assert!(!saved.namespace_sort_asc);
+        assert_eq!(saved.pvs.column, PvColumn::Capacity);
+        assert!(saved.pvs.ascending);
+        assert_eq!(saved.pvcs.column, PvcColumn::Size);
+        assert!(!saved.pvcs.ascending);
+        assert_eq!(saved.namespaces.column, NamespaceColumn::Labels);
+        assert!(!saved.namespaces.ascending);
         assert_eq!(saved.events, sort.events);
         assert_eq!(saved.storage_classes, sort.storage_classes);
         assert!(!saved.jobs.ascending);
         assert!(saved.cronjobs.ascending);
-        assert_eq!(saved.pods_sort_by, PodSortBy::Restarts);
-        assert!(saved.pods_sort_asc);
+        assert_eq!(saved.pods.column, PodSortBy::Restarts);
+        assert!(saved.pods.ascending);
     }
 
     #[test]

@@ -19,12 +19,13 @@ pub struct AppOptions {
     pub last_height: f32,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize, Clone, Copy)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize, Clone, Copy)]
 pub enum PodSortBy {
     Name,
     Namespace,
     Status,
     Containers,
+    #[default]
     Age,
     Restarts,
     ControlledBy,
@@ -33,6 +34,7 @@ pub enum PodSortBy {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
 pub struct TableSort<C> {
     pub column: C,
     pub ascending: bool,
@@ -48,16 +50,11 @@ impl<C: PartialEq> TableSort<C> {
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(default)]
 pub struct SortPreferences {
-    pub nodes_sort_by: NodeColumn,
-    pub nodes_sort_asc: bool,
-    pub pods_sort_by: PodSortBy,
-    pub pods_sort_asc: bool,
-    pub pvs_sort_by: PvColumn,
-    pub pvs_sort_asc: bool,
-    pub pvcs_sort_by: PvcColumn,
-    pub pvcs_sort_asc: bool,
-    pub namespace_sort_by: NamespaceColumn,
-    pub namespace_sort_asc: bool,
+    pub nodes: TableSort<NodeColumn>,
+    pub pods: TableSort<PodSortBy>,
+    pub pvs: TableSort<PvColumn>,
+    pub pvcs: TableSort<PvcColumn>,
+    pub namespaces: TableSort<NamespaceColumn>,
     pub deployments: TableSort<DeploymentColumn>,
     pub statefulsets: TableSort<StatefulSetColumn>,
     pub daemonsets: TableSort<DaemonSetColumn>,
@@ -85,16 +82,14 @@ pub struct SortPreferences {
 impl Default for SortPreferences {
     fn default() -> Self {
         Self {
-            nodes_sort_by: NodeColumn::Name,
-            nodes_sort_asc: true,
-            pods_sort_by: PodSortBy::Age,
-            pods_sort_asc: false,
-            pvs_sort_by: PvColumn::Age,
-            pvs_sort_asc: false,
-            pvcs_sort_by: PvcColumn::Age,
-            pvcs_sort_asc: false,
-            namespace_sort_by: NamespaceColumn::Name,
-            namespace_sort_asc: false,
+            nodes: TableSort {
+                column: NodeColumn::Name,
+                ascending: true,
+            },
+            pods: TableSort::default(),
+            pvs: TableSort::default(),
+            pvcs: TableSort::default(),
+            namespaces: TableSort::default(),
             deployments: TableSort::default(),
             statefulsets: TableSort::default(),
             daemonsets: TableSort::default(),
@@ -121,11 +116,34 @@ impl Default for SortPreferences {
     }
 }
 
-impl SortPreferences {
-    pub fn select_pod_sort(&mut self, column: PodSortBy) {
-        self.pods_sort_asc = self.pods_sort_by != column || !self.pods_sort_asc;
-        self.pods_sort_by = column;
+// Older configs stored five tables as pairs of flat keys alongside the other sections.
+fn read_sort_preferences<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SortPreferences, D::Error> {
+    let mut tables = toml::Table::deserialize(deserializer)?;
+    for (prefix, section) in [
+        ("nodes", "nodes"),
+        ("pods", "pods"),
+        ("pvs", "pvs"),
+        ("pvcs", "pvcs"),
+        ("namespace", "namespaces"),
+    ] {
+        let column = tables.remove(&format!("{prefix}_sort_by"));
+        let ascending = tables.remove(&format!("{prefix}_sort_asc"));
+        if tables.contains_key(section) || (column.is_none() && ascending.is_none()) {
+            continue;
+        }
+        let mut entry = toml::Table::new();
+        if let Some(column) = column {
+            entry.insert("column".into(), column);
+        }
+        entry.insert(
+            "ascending".into(),
+            ascending.unwrap_or_else(|| (section == "nodes").into()),
+        );
+        tables.insert(section.into(), toml::Value::Table(entry));
     }
+    tables.try_into().map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -141,6 +159,7 @@ pub struct AiSettings {
 #[derive(Deserialize, Serialize, Clone)]
 pub struct AppConfig {
     pub options: AppOptions,
+    #[serde(default, deserialize_with = "read_sort_preferences")]
     pub sort_preferences: SortPreferences,
     pub ai_settings: AiSettings,
 }
@@ -241,4 +260,80 @@ pub fn window_moved_or_resized(ctx: &Context, app_config: &mut AppConfig) -> boo
     });
 
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIXED_CONFIG: &str = r#"
+        [options]
+        last_window_pos_x = 15.0
+        last_window_pos_y = 30.0
+        last_width = 1250.0
+        last_height = 740.0
+
+        [sort_preferences]
+        nodes_sort_by = "Cpu"
+        nodes_sort_asc = false
+        pods_sort_by = "Restarts"
+        pods_sort_asc = true
+        pvs_sort_by = "Capacity"
+        pvs_sort_asc = true
+        pvcs_sort_by = "Size"
+        pvcs_sort_asc = true
+        namespace_sort_by = "Labels"
+        namespace_sort_asc = true
+
+        [sort_preferences.events]
+        column = "Reason"
+        ascending = true
+
+        [ai_settings]
+        selected_ai_provider = "AmazonBedrock"
+        gemini_api_url = ""
+        gemini_api_key = ""
+        amazon_bedrock_model_id = ""
+        amazon_bedrock_region = "eu-west-1"
+        mcp_server_url = ""
+    "#;
+
+    #[test]
+    fn mixed_config_round_trips_as_uniform_sections() {
+        let config: AppConfig = toml::from_str(MIXED_CONFIG).unwrap();
+        let saved = toml::to_string(&config).unwrap();
+        let document: toml::Table = toml::from_str(&saved).unwrap();
+        let sections = document["sort_preferences"].as_table().unwrap();
+        assert_eq!(sections.len(), 27);
+        for (key, value) in sections {
+            let table = value.as_table().unwrap();
+            assert_eq!(table.len(), 2, "{key}");
+            assert!(table["column"].is_str(), "{key}");
+            assert!(table["ascending"].is_bool(), "{key}");
+        }
+        for (key, column, ascending) in [
+            ("nodes", "Cpu", false),
+            ("pods", "Restarts", true),
+            ("pvs", "Capacity", true),
+            ("pvcs", "Size", true),
+            ("namespaces", "Labels", true),
+            ("events", "Reason", true),
+        ] {
+            assert!(saved.contains(&format!("[sort_preferences.{key}]")));
+            assert_eq!(sections[key]["column"].as_str(), Some(column));
+            assert_eq!(sections[key]["ascending"].as_bool(), Some(ascending));
+        }
+        let reloaded: AppConfig = toml::from_str(&saved).unwrap();
+        assert_eq!(reloaded.options.last_width, 1250.0);
+        assert_eq!(reloaded.ai_settings.amazon_bedrock_region, "eu-west-1");
+        assert_eq!(toml::to_string(&reloaded).unwrap(), saved);
+    }
+
+    #[test]
+    fn explicit_section_takes_precedence_over_flat_keys() {
+        let input = format!("{MIXED_CONFIG}\n[sort_preferences.pods]\ncolumn = 'Node'\nascending = false");
+        let config: AppConfig = toml::from_str(&input).unwrap();
+        assert_eq!(config.sort_preferences.pods.column, PodSortBy::Node);
+        assert!(!config.sort_preferences.pods.ascending);
+    }
 }
