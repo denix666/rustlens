@@ -13,11 +13,24 @@ pub struct AppOptions {
     pub last_height: f32,
 }
 
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize, Clone, Copy)]
+pub enum PodSortBy {
+    Name,
+    Namespace,
+    Status,
+    Containers,
+    Age,
+    Restarts,
+    ControlledBy,
+    QoS,
+    Node,
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 pub struct SortPreferences {
     pub nodes_sort_by: SortBy,
     pub nodes_sort_asc: bool,
-    pub pods_sort_by: SortBy,
+    pub pods_sort_by: PodSortBy,
     pub pods_sort_asc: bool,
     pub pvs_sort_by: SortBy,
     pub pvs_sort_asc: bool,
@@ -25,6 +38,13 @@ pub struct SortPreferences {
     pub pvcs_sort_asc: bool,
     pub namespace_sort_by: SortBy,
     pub namespace_sort_asc: bool,
+}
+
+impl SortPreferences {
+    pub fn select_pod_sort(&mut self, column: PodSortBy) {
+        self.pods_sort_asc = self.pods_sort_by != column || !self.pods_sort_asc;
+        self.pods_sort_by = column;
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -60,7 +80,7 @@ pub fn write_config_to_file(
     last_height: f32,
     nodes_sort_by: SortBy,
     nodes_sort_asc: bool,
-    pods_sort_by: SortBy,
+    pods_sort_by: PodSortBy,
     pods_sort_asc: bool,
     pvs_sort_by: SortBy,
     pvs_sort_asc: bool,
@@ -140,7 +160,7 @@ pub fn read_app_config_from_file() -> AppConfig {
         sort_preferences: SortPreferences {
             nodes_sort_by: SortBy::Name,
             nodes_sort_asc: true,
-            pods_sort_by: SortBy::Age,
+            pods_sort_by: PodSortBy::Age,
             pods_sort_asc: false,
             pvs_sort_by: SortBy::Age,
             pvs_sort_asc: false,
@@ -169,7 +189,7 @@ pub fn read_app_config_from_file() -> AppConfig {
                 800.0,
                 SortBy::Name,
                 true,
-                SortBy::Age,
+                PodSortBy::Age,
                 false,
                 SortBy::Age,
                 false,
@@ -201,7 +221,7 @@ pub fn read_app_config_from_file() -> AppConfig {
                 800.0,
                 SortBy::Name,
                 true,
-                SortBy::Age,
+                PodSortBy::Age,
                 false,
                 SortBy::Age,
                 false,

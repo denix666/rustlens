@@ -12,6 +12,7 @@ pub struct ContainerStatusItem {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct PodItem {
     pub name: String,
     pub phase: Option<String>,

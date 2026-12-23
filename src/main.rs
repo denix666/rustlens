@@ -4176,7 +4176,7 @@ async fn main() {
                 Category::Pods => {
                     let ns = namespaces.lock().unwrap();
                     let mut selected_ns = selected_namespace_clone.lock().unwrap();
-                    let visible_pods: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
+                    let mut visible_pods: Vec<_> = if let Some(ns) = selected_ns.as_ref() {
                         pods.lock().unwrap()
                             .iter()
                             .filter(|p| p.namespace.as_deref() == Some(ns))
@@ -4222,47 +4222,10 @@ async fn main() {
                         } else {
                             egui::ScrollArea::vertical().auto_shrink(false).id_salt("pods_scroll").show(ui, |ui| {
                                 egui::Grid::new("pods_grid").striped(true).min_col_width(20.0).max_col_width(400.0).show(ui, |ui| {
-                                    ui.label(""); // For hightlight
-                                    if ui.label("Name").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.pods_sort_by == SortBy::Name {
-                                            app_config.sort_preferences.pods_sort_asc = !app_config.sort_preferences.pods_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.pods_sort_by = SortBy::Name;
-                                            app_config.sort_preferences.pods_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Namespace");
-                                    ui.label("Status");
-                                    ui.label("Containers");
-                                    if ui.label("Age").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        if app_config.sort_preferences.pods_sort_by == SortBy::Age {
-                                            app_config.sort_preferences.pods_sort_asc = !app_config.sort_preferences.pods_sort_asc;
-                                        } else {
-                                            app_config.sort_preferences.pods_sort_by = SortBy::Age;
-                                            app_config.sort_preferences.pods_sort_asc = true;
-                                        }
-                                        config_should_be_saved = true;
-                                    }
-                                    ui.label("Restarts");
-                                    ui.label("Controlled by");
-                                    ui.label("QoS");
-                                    ui.label("Node");
-                                    ui.label("Actions");
-                                    ui.end_row();
-                                    let mut sorted_pods = visible_pods.clone();
-                                    sorted_pods.sort_by(|a, b| {
-                                        let ord = match app_config.sort_preferences.pods_sort_by {
-                                            SortBy::Name => a.name.cmp(&b.name),
-                                            SortBy::Age => {
-                                                let at = a.creation_timestamp.as_ref();
-                                                let bt = b.creation_timestamp.as_ref();
-                                                at.cmp(&bt)
-                                            }
-                                        };
-                                        if app_config.sort_preferences.pods_sort_asc { ord } else { ord.reverse() }
-                                    });
-                                    for item in sorted_pods.iter() {
+                                    let sort = &mut app_config.sort_preferences;
+                                    config_should_be_saved |= show_pod_headers(ui, sort);
+                                    sort_pods(&mut visible_pods, sort.pods_sort_by, sort.pods_sort_asc);
+                                    for item in &visible_pods {
                                         let cur_item_name = &item.name;
                                         let running_on_node: &str;
                                         if item.node_name.as_ref().is_some() {
@@ -4296,61 +4259,16 @@ async fn main() {
                                                 });
                                             }
                                             ui.label(egui::RichText::new(item.namespace.clone().unwrap_or("".to_string())).color(NAMESPACE_COLUMN_COLOR));
-                                            let status;
-                                            let mut ready_color: Color32;
-                                            let cur_phase: &str;
-                                            if item.pod_has_crashloop {
-                                                cur_phase = "CrashLoopBackOff";
-                                            } else {
-                                                if item.terminating {
-                                                    cur_phase = "Terminating";
-                                                } else {
-                                                    cur_phase = item.phase.as_ref().unwrap();
-                                                }
-                                            }
-                                            match cur_phase {
-                                                "Running" => {
-                                                    status = "✅ Running".to_string();
-                                                    ready_color = item_color("Running");
-                                                },
-                                                "Terminating" => {
-                                                    status = "🗑 Terminating".to_string();
-                                                    ready_color = item_color("Terminating");
-                                                },
-                                                "Pending" => {
-                                                    status = "⏳ Pending".to_string();
-                                                    ready_color = item_color("Pending");
-                                                },
-                                                "Succeeded" => {
-                                                    status = "✅ Completed".to_string();
-                                                    ready_color = item_color("Completed");
-                                                },
-                                                "Failed" => {
-                                                    status = "❌ Failed".to_string();
-                                                    ready_color = item_color("Failed");
-                                                },
-                                                "CrashLoopBackOff" => {
-                                                    status = "💥 CrashLoop".to_string();
-                                                    ready_color = item_color("CrashLoop");
-                                                },
-                                                "Cancelled" => {
-                                                    status = "🚫 Cancelled".to_string();
-                                                    ready_color = item_color("Cancelled");
-                                                },
-                                                _ => {
-                                                    status = "❓ Unknown".to_string();
-                                                    ready_color =  item_color("Unknown");
-                                                },
-                                            };
-                                            ui.label(egui::RichText::new(status).color(ready_color));
+                                            let (icon, status) = pod_status(item);
+                                            ui.colored_label(item_color(status), format!("{icon} {status}"));
 
                                             let ready = item.ready_containers;
                                             let total = item.total_containers;
 
-                                            ready_color = if ready == total && ready+total != 0 {
+                                            let ready_color = if ready == total && ready+total != 0 {
                                                 Color32::from_rgb(100, 255, 100) // green
                                             } else if ready == 0 {
-                                                if cur_phase != "Succeeded" {
+                                                if status != "Completed" {
                                                     Color32::from_rgb(255, 100, 100) // red
                                                 } else {
                                                     Color32::GRAY
@@ -4380,7 +4298,7 @@ async fn main() {
                                                     }
                                                 }
                                             });
-                                            ui.label(format_age(item.creation_timestamp.as_ref().unwrap()));
+                                            ui.label(item.creation_timestamp.as_ref().map(format_age).unwrap_or_else(|| "-".into()));
                                             if item.restart_count > 0 {
                                                 ui.label(egui::RichText::new(format!("{}", item.restart_count)).color(egui::Color32::ORANGE));
                                             } else {
