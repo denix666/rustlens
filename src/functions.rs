@@ -852,7 +852,7 @@ pub fn app_log_format(
     write!(
         w,
         "[{}] {} - {}",
-        now.now().format("%Y.%m.%d %H:%M:%S"),
+        now.format("%Y.%m.%d %H:%M:%S"),
         record.level(),
         &record.args()
     )
