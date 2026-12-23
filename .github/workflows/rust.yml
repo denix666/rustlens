@@ -45,7 +45,7 @@ jobs:
         files: rustlens_windows_x86_64.zip
 
   macos_build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
     - uses: actions/checkout@v4
@@ -62,3 +62,22 @@ jobs:
       uses: softprops/action-gh-release@v1
       with:
         files: rustlens_macos_x86_64.tar.gz
+
+  macos_arm64_build:
+    runs-on: macos-15
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Build
+      run: cargo build --release
+
+    - shell: bash
+      run: |
+        mv target/release/rustlens rustlens
+        chmod 777 rustlens
+        tar cpfz rustlens_macos_arm64.tar.gz rustlens
+
+    - name: Release
+      uses: softprops/action-gh-release@v1
+      with:
+        files: rustlens_macos_arm64.tar.gz
